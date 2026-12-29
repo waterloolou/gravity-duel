@@ -44,6 +44,12 @@ check("normalizeSettings tolerates a stored blob from a future/unrelated format 
   assert.equal(result.unrelatedJunk, undefined, "unknown fields should not leak through");
 });
 
+check("normalizeSettings keeps a known graphics quality and falls back to auto otherwise", () => {
+  assert.equal(Settings.normalizeSettings({ graphicsQuality: "low" }).graphicsQuality, "low");
+  assert.equal(Settings.normalizeSettings({ graphicsQuality: "ultra" }).graphicsQuality, "auto");
+  assert.equal(Settings.normalizeSettings({}).graphicsQuality, "auto");
+});
+
 check("normalizeSettings preserves a valid custom key binding", () => {
   const result = Settings.normalizeSettings({ thrustKey: "Space", cameraToggleKey: "KeyV" });
   assert.equal(result.thrustKey, "Space");

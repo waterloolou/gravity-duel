@@ -11,9 +11,12 @@ export const DEFAULT_SETTINGS = {
   muted: false,
   sensitivity: 1, // multiplier on input.js's MOUSE_SENSITIVITY
   colorblindMode: false,
+  graphicsQuality: "auto",
   thrustKey: "KeyW",
   cameraToggleKey: "KeyC",
 };
+
+export const GRAPHICS_QUALITIES = ["auto", "high", "medium", "low", "classic"]; // presets live in graphics.js
 
 const MIN_SENSITIVITY = 0.25;
 const MAX_SENSITIVITY = 3;
@@ -41,6 +44,7 @@ export function normalizeSettings(raw) {
     muted: !!r.muted,
     sensitivity: clampSensitivity(r.sensitivity ?? DEFAULT_SETTINGS.sensitivity),
     colorblindMode: !!r.colorblindMode,
+    graphicsQuality: GRAPHICS_QUALITIES.includes(r.graphicsQuality) ? r.graphicsQuality : DEFAULT_SETTINGS.graphicsQuality,
     thrustKey: typeof r.thrustKey === "string" && r.thrustKey ? r.thrustKey : DEFAULT_SETTINGS.thrustKey,
     cameraToggleKey: typeof r.cameraToggleKey === "string" && r.cameraToggleKey ? r.cameraToggleKey : DEFAULT_SETTINGS.cameraToggleKey,
   };

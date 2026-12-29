@@ -24,6 +24,9 @@ Like [Cursed Clash](https://github.com/waterloolou/Cursed_Clash), Gravity Duel i
 
 The host should keep the game tab open and in front: browsers slow down background tabs, which would pause the match.
 
+## Graphics
+Settings → Graphics: Auto, High, Medium, Low or Classic look. Auto also lowers the internal resolution if your computer can't keep up. Every effect lives in `src/graphics.js` with its own on/off flag in the presets at the top, and none of them touch physics or netcode.
+
 ## Run it locally
 ```bash
 npm install

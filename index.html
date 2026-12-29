@@ -86,7 +86,17 @@
       <div class="settings-row settings-checkbox-row">
         <label><input type="checkbox" data-settings-colorblind /> Colorblind-safe enemy color</label>
       </div>
-      <p class="settings-hint">Colorblind mode takes effect next match, not mid-match.</p>
+      <div class="settings-row">
+        <label for="settings-graphics">Graphics</label>
+        <select id="settings-graphics" data-settings-graphics>
+          <option value="auto">Auto</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low (fastest)</option>
+          <option value="classic">Classic look</option>
+        </select>
+      </div>
+      <p class="settings-hint">Colorblind mode and graphics take effect after you leave the room and join a match again.</p>
       <div class="settings-row settings-keybind-row">
         <span>Thrust key</span>
         <button type="button" class="secondary" data-rebind-key="thrustKey" data-key-label>W</button>

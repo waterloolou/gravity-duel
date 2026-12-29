@@ -460,7 +460,8 @@ button.secondary:disabled {
   gap: 6px;
 }
 
-.add-bot-row select {
+.add-bot-row select,
+.settings-row select {
   font-family: var(--font-mono);
   font-size: 0.8rem;
   color: var(--accent);

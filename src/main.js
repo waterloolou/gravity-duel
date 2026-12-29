@@ -105,6 +105,8 @@ function refreshSettingsUI() {
   if (mutedEl) mutedEl.checked = settings.muted;
   if (sensitivityEl) sensitivityEl.value = String(Math.round(settings.sensitivity * 100));
   if (colorblindEl) colorblindEl.checked = settings.colorblindMode;
+  const graphicsEl = document.querySelector("[data-settings-graphics]");
+  if (graphicsEl) graphicsEl.value = settings.graphicsQuality;
   document.querySelectorAll("[data-rebind-key]").forEach((btn) => {
     btn.textContent = keyLabel(settings[btn.dataset.rebindKey]);
   });
@@ -137,6 +139,10 @@ document.querySelector("[data-settings-sensitivity]")?.addEventListener("input",
 document.querySelector("[data-settings-colorblind]")?.addEventListener("change", (e) => {
   settings = { ...settings, colorblindMode: e.target.checked };
   Settings.saveSettings(settings); // render.js only reads this at createRenderer() time -- see the settings-hint text in index.html
+});
+document.querySelector("[data-settings-graphics]")?.addEventListener("change", (e) => {
+  settings = { ...settings, graphicsQuality: e.target.value };
+  Settings.saveSettings(settings); // also only read at createRenderer() time
 });
 document.querySelectorAll("[data-rebind-key]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -936,7 +942,7 @@ function startGameLoop() {
   gameInput = input;
   wireTouchControls(input);
   const selfEngineColor = Loadouts.resolveEngineColor(profile?.equippedCosmetic);
-  const renderer = createRenderer(canvas, selfEngineColor, settings.colorblindMode);
+  const renderer = createRenderer(canvas, selfEngineColor, settings.colorblindMode, settings.graphicsQuality);
   gameRenderer = renderer;
   const minimapCanvas = document.getElementById("minimap-canvas");
   const minimap = minimapCanvas ? createMinimap(minimapCanvas) : null;

@@ -2,7 +2,10 @@ import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import * as P from "./physics.js";
+import * as G from "./graphics.js";
 
 const TRAJECTORY_PREVIEW_TICKS = 120; // ~4s forward, purely visual -- never affects the real shot
 
@@ -162,15 +165,18 @@ function makeWingGeometry(sign) {
   return geometry;
 }
 
-// Object3D.lookAt() fully overwrites the target's rotation/quaternion each
-// call based solely on position + target -- it does NOT compose with any
-// rotation set beforehand. That means baking orientation into a mesh's own
-// `.rotation` (as the original single-cone ship did) is silently discarded
-// the moment lookAt() runs. Baking it into the GEOMETRY's vertex data via
-// .rotateX() instead survives lookAt() every frame, since lookAt only ever
-// rotates the parent Group -- the geometry itself never moves relative to
-// that Group. lookAt's convention is "local -Z points at the target", so
-// every part here is authored with the nose at -Z and the tail/engine at +Z.
+// Object3D.lookAt() fully overwrites the object's rotation, so a mesh's own
+// `.rotation` would be lost. Orientation is baked into the GEOMETRY instead,
+// with every nose at -Z and every tail/engine at +Z.
+//
+// Careful: for ordinary objects lookAt() points local +Z at the target (only
+// cameras and lights use -Z). Looking at a point BEHIND the object is what
+// puts the -Z nose forward. Always go through this helper.
+function aimNoseAlong(object, dx, dy, dz) {
+  const { x, y, z } = object.position;
+  object.lookAt(x - dx, y - dy, z - dz);
+}
+
 function buildShipGeometries() {
   const body = new THREE.ConeGeometry(P.SHIP_RADIUS * 0.65, P.SHIP_RADIUS * 3.4, 6);
   body.rotateX(-Math.PI / 2);
@@ -354,7 +360,8 @@ function createShipModel(geo, hullColor, initialEngineColor) {
   };
 }
 
-export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMode = false) {
+export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMode = false, quality = "auto") {
+  const gfx = G.resolveGraphics(quality);
   // Shadows the module-level default on purpose -- every other reference
   // to ENEMY_COLOR below is inside this function's closure, so this one
   // local rebinding is all that's needed to thread the setting through
@@ -373,7 +380,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   // frame's presentation. Confirmed by direct pixel sampling during this
   // project's earlier verification passes.
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, gfx.maxPixelRatio));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -383,8 +390,15 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     new THREE.SphereGeometry(3200, 32, 24),
     new THREE.MeshBasicMaterial({ map: makeNebulaTexture(), side: THREE.BackSide, depthWrite: false })
   );
-  scene.add(nebulaMesh);
-  scene.add(makeStarfield(3500, 900, 3000));
+  let skyTexture = null;
+  if (gfx.sky) {
+    skyTexture = G.createSky(renderer, scene, gfx.skySize);
+  } else {
+    scene.add(nebulaMesh);
+    scene.add(makeStarfield(3500, 900, 3000));
+  }
+  if (gfx.lighting) G.createLighting(renderer, scene, skyTexture);
+  const updateBelt = gfx.models ? G.createBelt(scene, gfx.belt, gfx.lighting) : null;
 
   // --- gravity well: core + corona + a tilted, layered accretion disk ----
   // Deliberately MeshBasicMaterial (unlit), not an emissive MeshStandardMaterial
@@ -398,7 +412,8 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     new THREE.SphereGeometry(P.WELL_RADIUS, 32, 32),
     new THREE.MeshBasicMaterial({ color: WELL_COLOR })
   );
-  scene.add(wellMesh);
+  const updateStar = gfx.star ? G.createStar(scene) : null;
+  if (!updateStar) scene.add(wellMesh);
 
   const coronaMesh = new THREE.Mesh(
     new THREE.SphereGeometry(P.WELL_RADIUS * 1.35, 24, 24),
@@ -410,7 +425,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
       depthWrite: false,
     })
   );
-  scene.add(coronaMesh);
+  if (!updateStar) scene.add(coronaMesh);
 
   const diskGroup = new THREE.Group();
   diskGroup.rotation.x = Math.PI / 2.6;
@@ -433,7 +448,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     );
     diskGroup.add(mesh);
   }
-  scene.add(diskGroup);
+  if (!updateStar) scene.add(diskGroup);
 
   // Arena boundary, for spatial reference only -- a faint energy-dome read
   // rather than a plain wireframe ball.
@@ -441,13 +456,16 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     new THREE.SphereGeometry(P.ARENA_RADIUS, 32, 20),
     new THREE.MeshBasicMaterial({ color: 0x4488ff, wireframe: true, transparent: true, opacity: 0.08 })
   );
-  scene.add(arenaMesh);
+  const updateBoundary = gfx.boundary ? G.createBoundary(scene) : null;
+  if (!updateBoundary) scene.add(arenaMesh);
 
   // Moons on fixed orbits (see physics.js's MOON_SPECS) -- real gravity
   // sources and collision hazards, not just scenery, so their on-screen
   // position must track the same simTime the server's physics uses (driven
   // via updateMoons(tick) each frame, not an independent client-side clock).
-  const moonMeshes = buildMoonMeshes();
+  const moonMeshes = gfx.models
+    ? P.MOON_SPECS.map((spec, i) => G.buildMoon(spec.radius, ...MOON_TEXTURES[i % MOON_TEXTURES.length], i, gfx.lighting))
+    : buildMoonMeshes();
   for (const mesh of moonMeshes) scene.add(mesh);
 
   function updateMoons(tick) {
@@ -476,8 +494,10 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   // them, free-for-all) gets its own pooled model, created lazily the first
   // time that player id is seen and disposed once they're gone (same
   // create-on-sight/dispose-on-absence lifecycle as projectileMeshes below).
-  const shipGeo = buildShipGeometries();
-  const selfShipModel = createShipModel(shipGeo, OWN_COLOR, selfEngineColor);
+  const shipGeo = gfx.models ? G.buildShipParts() : buildShipGeometries();
+  const makeShip = (hullColor, engineColor) =>
+    gfx.models ? G.createDetailedShip(shipGeo, hullColor, engineColor, gfx.lighting) : createShipModel(shipGeo, hullColor, engineColor);
+  const selfShipModel = makeShip(OWN_COLOR, selfEngineColor);
   selfShipModel.group.visible = false;
   scene.add(selfShipModel.group);
   const opponentShips = new Map(); // playerId -> ship model
@@ -487,7 +507,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   function getOrCreateOpponentShip(id, engineColor) {
     let model = opponentShips.get(id);
     if (!model) {
-      model = createShipModel(shipGeo, ENEMY_COLOR, engineColor ?? 0xffffff);
+      model = makeShip(ENEMY_COLOR, engineColor ?? 0xffffff);
       scene.add(model.group);
       opponentShips.set(id, model);
     }
@@ -509,13 +529,14 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   // debris id. Geometry/materials are shared across every instance (see
   // buildDebrisGeometry/createDebrisVisual's own comments), so removal never
   // needs to dispose anything, same as projectileMeshes.
-  const debrisCoreGeo = buildDebrisGeometry();
+  const detailedDebris = gfx.models ? G.buildDebrisCore(gfx.lighting) : null;
+  const debrisCoreGeo = detailedDebris?.geometry ?? buildDebrisGeometry();
   const debrisGlowGeo = new THREE.IcosahedronGeometry(P.DEBRIS_RADIUS * 1.4, 0);
-  const debrisCoreMat = new THREE.MeshBasicMaterial({ color: DEBRIS_COLOR });
+  const debrisCoreMat = detailedDebris?.material ?? new THREE.MeshBasicMaterial({ color: DEBRIS_COLOR });
   const debrisGlowMat = new THREE.MeshBasicMaterial({
     color: DEBRIS_GLOW_COLOR,
     transparent: true,
-    opacity: 0.22,
+    opacity: gfx.models ? 0.05 : 0.22,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -550,10 +571,12 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   scene.add(trajectoryLine);
 
   // --- particle VFX: muzzle flashes + death explosions --------------------
+  const particles = gfx.particles ? G.createParticles(scene, renderer) : null;
   const muzzleFlashes = [];
   const explosionBursts = [];
 
   function spawnMuzzleFlash(pos, color) {
+    particles?.flash(pos, color, 14, 0.18);
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(P.SHIP_RADIUS * 0.9, 8, 8),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false })
@@ -564,6 +587,10 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
   }
 
   function spawnExplosion(pos, color) {
+    if (particles) {
+      particles.explode(pos, color);
+      return;
+    }
     const count = 46;
     const positions = new Float32Array(count * 3);
     const velocities = new Float32Array(count * 3);
@@ -658,7 +685,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     selfShipModel.group.visible = !!thirdPerson;
     if (thirdPerson) {
       selfShipModel.group.position.copy(pos);
-      selfShipModel.group.lookAt(pos.x + f.x, pos.y + f.y, pos.z + f.z);
+      aimNoseAlong(selfShipModel.group, f.x, f.y, f.z);
       selfShipModel.setInvulnerable(!!selfShip.invulnerable);
       selfShipModel.setThrusting(!!thrusting);
       selfShipModel.setOverheated(!!selfShip.overheated);
@@ -697,7 +724,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
       const model = getOrCreateOpponentShip(id, ship.engineColor);
       model.group.position.set(ship.pos[0], ship.pos[1], ship.pos[2]);
       const facing = P.facingFromYawPitch(ship.yaw, ship.pitch);
-      model.group.lookAt(model.group.position.x + facing.x, model.group.position.y + facing.y, model.group.position.z + facing.z);
+      aimNoseAlong(model.group, facing.x, facing.y, facing.z);
       model.setInvulnerable(!!ship.invulnerable);
       model.setThrusting(!!ship.thrusting);
       model.setOverheated(!!ship.overheated);
@@ -729,7 +756,7 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
       if (p.vel) {
         const vLenSq = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2];
         if (vLenSq > 1e-6) {
-          visual.lookAt(visual.position.x + p.vel[0], visual.position.y + p.vel[1], visual.position.z + p.vel[2]);
+          aimNoseAlong(visual, p.vel[0], p.vel[1], p.vel[2]);
         }
       }
     }
@@ -772,20 +799,73 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
     composer.setSize(w, h);
   }
 
-  const composer = new EffectComposer(renderer);
+  // The composer draws to its own buffer, which ignores the canvas's
+  // antialias setting, so edge smoothing has to be requested here.
+  const composer = new EffectComposer(
+    renderer,
+    new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: gfx.msaa })
+  );
+  composer.setPixelRatio(renderer.getPixelRatio());
   composer.addPass(new RenderPass(scene, camera));
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(canvas.clientWidth || 1, canvas.clientHeight || 1),
-    0.85, // strength
+    gfx.grade ? 0.5 : 0.85, // strength
     0.55, // radius
-    0.72 // threshold -- only saturated/bright self-lit materials bloom, not the dim starfield/nebula backdrop
+    gfx.grade ? 0.95 : 0.72 // threshold -- only saturated/bright self-lit materials bloom, not the dim starfield/nebula backdrop
   );
+  if (gfx.bloomScale !== 1) {
+    const setBloomSize = bloomPass.setSize.bind(bloomPass);
+    bloomPass.setSize = (w, h) => setBloomSize(w * gfx.bloomScale, h * gfx.bloomScale);
+  }
   composer.addPass(bloomPass);
+  let gradePass = null;
+  if (gfx.grade) {
+    composer.addPass(new OutputPass()); // tone mapping + sRGB conversion
+    gradePass = new ShaderPass(G.GradeShader);
+    composer.addPass(gradePass);
+  }
+
+  const updateDust = gfx.speed ? G.createDust(scene, gfx.dust) : null;
+  const lastCamPos = new THREE.Vector3();
+  const camVelocity = new THREE.Vector3();
+  const frameVelocity = new THREE.Vector3();
+  let hasLastCam = false;
+
+  function updateSpeedCues(dt) {
+    if (hasLastCam && dt > 0) {
+      frameVelocity.copy(baseCamPos).sub(lastCamPos).divideScalar(dt);
+      // A respawn or camera switch teleports the camera; that isn't speed.
+      if (frameVelocity.length() > 1500) frameVelocity.set(0, 0, 0);
+      camVelocity.lerp(frameVelocity, 1 - Math.exp(-dt * 8));
+    }
+    lastCamPos.copy(baseCamPos);
+    hasLastCam = true;
+    updateDust?.(baseCamPos, camVelocity);
+    if (gradePass) gradePass.uniforms.speed.value = gfx.speed ? Math.min(1, Math.max(0, camVelocity.length() - 120) / 380) : 0;
+  }
 
   const clock = new THREE.Clock();
 
+  // Slowdown protection: if frames stay slow for a couple of seconds, render
+  // at a lower internal resolution. It only ever steps down, so it can't
+  // flicker back and forth, and a single hitch is ignored.
+  let slowTime = 0;
+  let resolutionScale = 1;
+  function protectFrameRate(rawDt) {
+    if (rawDt > 0.25) return; // tab was in the background
+    slowTime = rawDt > 1 / 45 ? slowTime + rawDt : Math.max(0, slowTime - rawDt * 2);
+    if (slowTime < 2 || resolutionScale <= 0.5) return;
+    slowTime = 0;
+    resolutionScale = Math.max(0.5, resolutionScale - 0.2);
+    const ratio = Math.min(window.devicePixelRatio, gfx.maxPixelRatio) * resolutionScale;
+    renderer.setPixelRatio(ratio);
+    composer.setPixelRatio(ratio);
+  }
+
   function render() {
-    const dt = Math.min(clock.getDelta(), 0.1);
+    const rawDt = clock.getDelta();
+    if (gfx.grade) protectFrameRate(rawDt);
+    const dt = Math.min(rawDt, 0.1);
     const elapsed = clock.getElapsedTime();
 
     diskGroup.rotation.z += dt * 0.15;
@@ -808,6 +888,18 @@ export function createRenderer(canvas, selfEngineColor = 0xffffff, colorblindMod
 
     updateMuzzleFlashes(dt);
     updateExplosions(dt);
+    updateStar?.(dt, elapsed);
+    updateBelt?.(dt);
+    updateBoundary?.(baseCamPos);
+    if (particles) {
+      if (gfx.models) {
+        particles.trail(selfShipModel, dt);
+        for (const model of opponentShips.values()) particles.trail(model, dt);
+      }
+      particles.update(dt);
+    }
+    updateSpeedCues(dt);
+    if (gradePass) gradePass.uniforms.time.value = elapsed % 10;
 
     shakeTrauma = Math.max(0, shakeTrauma - dt * 2.2);
     if (shakeTrauma > 0) {
